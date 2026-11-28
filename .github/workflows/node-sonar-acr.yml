@@ -5,13 +5,19 @@ on:
     inputs:
       node-version:
         type: string
-        default: '20'
+        default: '24'
       acr-login-server:
         type: string
         required: true
       image-name:
         type: string
         required: true
+      environment:
+        type: string
+        default: 'dev'
+      test-coverage-script:
+        type: string
+        default: 'test:coverage'
     secrets:
       SONAR_TOKEN:
         required: true
@@ -33,28 +39,45 @@ jobs:
           node-version: ${{ inputs.node-version }}
           cache: 'npm'
 
-      - name: Install dependencies and run Jest tests
+      - name: Install dependencies and run Jest tests with coverage
         run: |
           npm ci
-          npm test -- --coverage
+          npm run ${{ inputs.test-coverage-script }}
 
       - name: SonarQube Cloud Scan
         uses: SonarSource/sonarqube-scan-action@v4
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
       - name: Login to Azure
         uses: azure/login@v2
         with:
           creds: ${{ secrets.AZURE_CREDENTIALS }}
 
-      - name: Login to ACR and push Docker image
+      - name: Login to ACR and build/push Docker image
         run: |
           ACR_NAME="${{ inputs.acr-login-server }}"
           ACR_NAME="${ACR_NAME%.azurecr.io}"
           az acr login --name "$ACR_NAME"
-          IMAGE_TAG="${{ inputs.acr-login-server }}/${{ inputs.image-name }}:${{ github.sha }}"
-          IMAGE_LATEST="${{ inputs.acr-login-server }}/${{ inputs.image-name }}:latest"
-          docker build -t "$IMAGE_TAG" -t "$IMAGE_LATEST" .
-          docker push "$IMAGE_TAG"
-          docker push "$IMAGE_LATEST"
+
+          ENV_NAME="${{ inputs.environment }}"
+          APP_VERSION=$(node -p "require('./package.json').version")
+          BUILD_DATE=$(TZ=America/Lima date +%Y%m%d)
+          SHORT_SHA="${GITHUB_SHA::7}"
+
+          REPO_IMAGE="${{ inputs.acr-login-server }}/${{ inputs.image-name }}"
+          TAG_TRACEABLE="${REPO_IMAGE}:${ENV_NAME}-${APP_VERSION}-${BUILD_DATE}-${SHORT_SHA}"
+          TAG_SHA="${REPO_IMAGE}:${SHORT_SHA}"
+          TAG_ENV_LATEST="${REPO_IMAGE}:${ENV_NAME}-latest"
+
+          docker buildx build \
+            --cache-from "type=gha,scope=${{ inputs.image-name }}-${ENV_NAME}" \
+            --cache-to "type=gha,scope=${{ inputs.image-name }}-${ENV_NAME},mode=max" \
+            -t "$TAG_TRACEABLE" \
+            -t "$TAG_SHA" \
+            -t "$TAG_ENV_LATEST" \
+            --push \
+            .
