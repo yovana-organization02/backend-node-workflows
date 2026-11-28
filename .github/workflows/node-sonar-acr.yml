@@ -1,0 +1,60 @@
+name: Reusable Node CI - Jest, Sonar & ACR
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        type: string
+        default: '20'
+      acr-login-server:
+        type: string
+        required: true
+      image-name:
+        type: string
+        required: true
+    secrets:
+      SONAR_TOKEN:
+        required: true
+      AZURE_CREDENTIALS:
+        required: true
+
+jobs:
+  build-test-scan-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: 'npm'
+
+      - name: Install dependencies and run Jest tests
+        run: |
+          npm ci
+          npm test -- --coverage
+
+      - name: SonarQube Cloud Scan
+        uses: SonarSource/sonarqube-scan-action@v4
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+
+      - name: Login to Azure
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Login to ACR and push Docker image
+        run: |
+          ACR_NAME="${{ inputs.acr-login-server }}"
+          ACR_NAME="${ACR_NAME%.azurecr.io}"
+          az acr login --name "$ACR_NAME"
+          IMAGE_TAG="${{ inputs.acr-login-server }}/${{ inputs.image-name }}:${{ github.sha }}"
+          IMAGE_LATEST="${{ inputs.acr-login-server }}/${{ inputs.image-name }}:latest"
+          docker build -t "$IMAGE_TAG" -t "$IMAGE_LATEST" .
+          docker push "$IMAGE_TAG"
+          docker push "$IMAGE_LATEST"
